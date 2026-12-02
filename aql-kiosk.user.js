@@ -178,7 +178,7 @@
   #aqlx .bar i{display:block;height:100%;background:var(--accent);border-radius:1rem;transition:width 1s linear}
   #aqlx .qr-n{margin-top:.8rem;color:var(--dim);font-size:1.3rem}
   #aqlx .pulse{flex:1;display:flex;flex-direction:column;gap:1.6rem;overflow:hidden}
-  #aqlx .pulse .grow{flex:1;min-height:6rem;display:flex;flex-direction:column}
+  #aqlx .pulse .grow{flex:1;min-height:6rem;max-height:16rem;display:flex;flex-direction:column}
   #aqlx .pulse .grow .hours{flex:1;height:auto}
   #aqlx .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:1.2rem}
   #aqlx .stat{background:var(--panel2);border-radius:1.4rem;padding:1.4rem 1.6rem}
