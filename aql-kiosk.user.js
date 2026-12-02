@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.0.0
-// @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», переключение вкладок стрелками клавиатуры.
+// @version      2.1.0
+// @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
 // @grant        none
@@ -14,17 +14,20 @@
   'use strict';
 
   /* ---------- Настройки ---------- */
-  const ARROW_MINUTES = 10;   // сколько минут живёт стрелка перемещения
-  const ARROW_OPACITY = 0.55; // начальная прозрачность стрелки
-  const IDLE_SECONDS = 60;    // через сколько секунд без нажатий «Турниры» закрываются сами
+  const ARROW_MINUTES = 10;          // сколько минут живёт стрелка перемещения в топе
+  const ARROW_OPACITY = 0.55;        // начальная прозрачность стрелки
+  const HOLD_SECONDS = 20;           // сколько секунд держать выбранное с клавиатуры, потом экран снова листается сам
   const HIDE_TOURS_IN_TICKER = true; // убрать строки FIFA/UFC из бегущей строки внизу
 
   if (window.__aqlx) return;
   if (!document.querySelector('[data-page]')) return;
   const FADE_MS = ARROW_MINUTES * 60 * 1000;
   const TAB_SEL = 'nav button[data-testid^="kiosk-slide-tab-"]';
+  const TOURS = '__tours';
+  const INSIGHTS = 'kiosk-slide-tab-insights';
   const isTour = (b) => /^kiosk-slide-tab-(cup|club)/.test(b.dataset.testid || '');
   const isActive = (b) => b.getAttribute('aria-pressed') === 'true';
+  const tabs = () => [...document.querySelectorAll(TAB_SEL)];
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem('aqlx.' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -32,18 +35,21 @@
   };
 
   const state = {
-    mode: 'main',   // 'main' — обычные вкладки, 'tours' — открыты «Турниры»
-    tour: null,     // какой турнир выбран (data-testid вкладки)
-    lastInput: Date.now(),
+    view: null,      // что выбрано с клавиатуры: testid обычной вкладки или TOURS
+    holdUntil: 0,    // до какого момента держать выбранное
+    tour: null,      // какой турнир открыт внутри «Турниров»
+    spot: null,      // номер карточки «Инсайтов», выбранной стрелками (1..n)
     clicking: false,
   };
+  const holding = () => Date.now() < state.holdUntil;
+  const hold = () => { state.holdUntil = Date.now() + HOLD_SECONDS * 1000; };
   let ranks = store.get('ranks', null); // { week, order }
   let moves = store.get('moves', {});   // { имя: { dir, by, isNew, t } }
 
   /* ---------- Стили (только для добавленных элементов) ---------- */
   const css = document.createElement('style');
   css.textContent = `
-    html.aqlx-main [data-aqlx-tour]{display:none!important}
+    html:not(.aqlx-tours) [data-aqlx-tour]{display:none!important}
     html.aqlx-tours [data-aqlx-tour]{font-size:15px!important;align-self:flex-end;order:2}
     [data-aqlx-btn]{order:1}
     .aqlx-name{display:inline!important;vertical-align:middle}
@@ -53,109 +59,112 @@
     .aqlx-arr.down{color:#dc2626}
     .aqlx-sig{font-size:11px;font-weight:600;letter-spacing:.08em;opacity:.08;margin-left:8px;user-select:none;vertical-align:middle}
     [data-aqlx-hidden]{display:none!important}
+    [data-aqlx-spot] .kiosk-spot-bar{animation:none!important;width:100%!important}
   `;
   document.head.appendChild(css);
-  document.documentElement.classList.add('aqlx-main');
 
-  /* ---------- Вкладки: «Турниры» вместо FIFA / UFC ---------- */
-  const tabs = () => [...document.querySelectorAll(TAB_SEL)];
-
+  /* ---------- Вкладки ---------- */
   function press(btn) {
     if (!btn || isActive(btn)) return;
     state.clicking = true;
     try { btn.click(); } finally { state.clicking = false; }
   }
 
-  function setMode(mode) {
-    state.mode = mode;
-    document.documentElement.classList.toggle('aqlx-main', mode === 'main');
-    document.documentElement.classList.toggle('aqlx-tours', mode === 'tours');
+  // Что сейчас на экране с точки зрения пользователя
+  function currentView() {
+    if (holding() && state.view) return state.view;
+    if (document.documentElement.classList.contains('aqlx-tours')) return TOURS;
+    const a = tabs().find(isActive);
+    return a && !isTour(a) ? a.dataset.testid : null;
+  }
+
+  function showView(view) {
+    const root = document.documentElement;
+    root.classList.toggle('aqlx-tours', view === TOURS);
     const all = tabs();
-    if (mode === 'tours') {
+    if (view === TOURS) {
       const list = all.filter(isTour);
       if (!list.some((b) => b.dataset.testid === state.tour)) state.tour = list[0] ? list[0].dataset.testid : null;
+      press(list.find((b) => b.dataset.testid === state.tour));
     } else {
-      const active = all.find(isActive);
-      if (!active || isTour(active)) press(all.find((b) => !isTour(b)));
+      press(all.find((b) => b.dataset.testid === view));
     }
-    enforce();
   }
 
   function ensureToursButton(all) {
     const nav = all[0] && all[0].parentElement;
-    if (!nav || !all.some(isTour)) return null;
+    if (!nav || !all.some(isTour)) return;
     let btn = nav.querySelector('[data-aqlx-btn]');
     if (!btn) {
       btn = document.createElement('button');
       btn.type = 'button';
       btn.dataset.aqlxBtn = '';
-      btn.addEventListener('click', () => { state.lastInput = Date.now(); setMode(state.mode === 'tours' ? 'main' : 'tours'); });
+      btn.addEventListener('click', () => go(currentView() === TOURS ? firstMain() : TOURS));
     }
-    // Турниры стоят после обычных вкладок, перед FIFA/UFC
     const lastMain = all.filter((b) => !isTour(b)).pop();
     if (lastMain && btn.previousElementSibling !== lastMain) lastMain.after(btn);
-    // Внешний вид — точно как у родных вкладок
     const sample = all.find((b) => !isActive(b)) || all[0];
-    const on = state.mode === 'tours';
+    const on = document.documentElement.classList.contains('aqlx-tours');
     const cls = sample.className.replace(/\btext-ink(-faint)?\b/g, '').trim() + (on ? ' text-ink' : ' text-ink-faint');
     if (btn.className !== cls) btn.className = cls;
     const html = 'Турниры ' + (on ? '<span class="absolute inset-x-0 bottom-0 h-[3px] bg-primary"></span>' : '');
     if (btn.innerHTML !== html) btn.innerHTML = html;
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    return btn;
+  }
+
+  const firstMain = () => { const b = tabs().find((x) => !isTour(x)); return b ? b.dataset.testid : null; };
+
+  // Перейти на вкладку по команде пользователя и подержать её
+  function go(view) {
+    if (!view) return;
+    if (view !== state.view) state.spot = null;
+    state.view = view;
+    hold();
+    showView(view);
+    update();
   }
 
   function enforce() {
     const all = tabs();
     if (!all.length) return;
     all.forEach((b) => { if (isTour(b) && !b.hasAttribute('data-aqlx-tour')) b.setAttribute('data-aqlx-tour', ''); });
-    ensureToursButton(all);
-    const active = all.find(isActive);
-    if (state.mode === 'main') {
-      // Автопрокрутка дошла до FIFA/UFC — перескакиваем на следующую обычную вкладку
+    const root = document.documentElement;
+    if (holding() && state.view) {
+      // Пользователь выбрал вкладку — не даём автопрокрутке её сменить
+      showView(state.view);
+    } else {
+      // Время вышло — обычный режим: листается само, FIFA/UFC пропускаются
+      if (root.classList.contains('aqlx-tours')) root.classList.remove('aqlx-tours');
+      state.view = null;
+      state.spot = null;
+      const active = all.find(isActive);
       if (active && isTour(active)) {
         const i = all.indexOf(active);
-        const next = all.slice(i + 1).concat(all.slice(0, i)).find((b) => !isTour(b));
-        press(next);
+        press(all.slice(i + 1).concat(all.slice(0, i)).find((b) => !isTour(b)));
       }
-    } else {
-      const want = all.find((b) => b.dataset.testid === state.tour) || all.find(isTour);
-      if (want && active !== want) press(want);
     }
+    ensureToursButton(all);
   }
 
-  // Клики мышью по родным вкладкам
+  // Клики мышью по родным вкладкам тоже считаются выбором
   document.addEventListener('click', (e) => {
     if (state.clicking) return;
     const b = e.target.closest && e.target.closest(TAB_SEL);
     if (!b) return;
-    state.lastInput = Date.now();
-    if (isTour(b)) { state.tour = b.dataset.testid; if (state.mode !== 'tours') setMode('tours'); }
-    else if (state.mode !== 'main') quietMain();
+    if (isTour(b)) { state.tour = b.dataset.testid; state.view = TOURS; }
+    else { state.view = b.dataset.testid; document.documentElement.classList.remove('aqlx-tours'); }
+    state.spot = null;
+    hold();
   }, true);
-
-  function quietMain() {
-    state.mode = 'main';
-    document.documentElement.classList.add('aqlx-main');
-    document.documentElement.classList.remove('aqlx-tours');
-  }
 
   /* ---------- Клавиатура ---------- */
   function stepMain(delta) {
     const all = tabs();
-    const main = all.filter((b) => !isTour(b));
-    const hasTours = all.some(isTour);
-    const items = main.map((b) => b.dataset.testid).concat(hasTours ? ['__tours'] : []);
+    const items = all.filter((b) => !isTour(b)).map((b) => b.dataset.testid).concat(all.some(isTour) ? [TOURS] : []);
     if (!items.length) return;
-    const cur = state.mode === 'tours' ? '__tours' : ((all.find(isActive) || main[0] || {}).dataset || {}).testid;
-    let i = items.indexOf(cur);
-    i = (i + delta + items.length) % items.length;
-    if (items[i] === '__tours') setMode('tours');
-    else {
-      if (state.mode !== 'main') quietMain();
-      press(main.find((b) => b.dataset.testid === items[i]));
-      enforce();
-    }
+    let i = items.indexOf(currentView());
+    i = i === -1 ? (delta > 0 ? 0 : items.length - 1) : (i + delta + items.length) % items.length;
+    go(items[i]);
   }
   function stepTour(delta) {
     const list = tabs().filter(isTour);
@@ -163,24 +172,119 @@
     let i = list.findIndex((b) => b.dataset.testid === state.tour);
     i = (i + delta + list.length) % list.length;
     state.tour = list[i].dataset.testid;
-    enforce();
+    go(TOURS);
   }
+  function stepSpot(delta) {
+    const n = spotTotal();
+    if (!n) return;
+    const cur = state.spot || spotIndexOnScreen() || 1;
+    state.spot = ((cur - 1 + delta + n) % n) + 1;
+    state.view = INSIGHTS;
+    hold();
+    update();
+  }
+  function stepVertical(delta) {
+    const v = currentView();
+    if (v === TOURS) stepTour(delta);
+    else if (v === INSIGHTS) stepSpot(delta);
+    else stepMain(delta);
+  }
+
   window.addEventListener('keydown', (e) => {
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     const k = e.key;
     let ok = true;
     if (k === 'ArrowRight') stepMain(1);
     else if (k === 'ArrowLeft') stepMain(-1);
-    else if (k === 'ArrowDown') state.mode === 'tours' ? stepTour(1) : stepMain(1);
-    else if (k === 'ArrowUp') state.mode === 'tours' ? stepTour(-1) : stepMain(-1);
-    else if (k === 'Escape') setMode('main');
-    else if (k === 't' || k === 'T' || k === 'е' || k === 'Е') setMode(state.mode === 'tours' ? 'main' : 'tours');
+    else if (k === 'ArrowDown') stepVertical(1);
+    else if (k === 'ArrowUp') stepVertical(-1);
+    else if (k === 'Escape') { state.holdUntil = 0; state.spot = null; update(); }
+    else if (k === 't' || k === 'T' || k === 'е' || k === 'Е') go(currentView() === TOURS ? firstMain() : TOURS);
     else if (k === 'f' || k === 'F' || k === 'а' || k === 'А') {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else document.documentElement.requestFullscreen().catch(() => {});
     } else ok = false;
-    if (ok) { e.preventDefault(); e.stopImmediatePropagation(); state.lastInput = Date.now(); }
+    if (ok) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
+
+  /* ---------- «Инсайты»: листать карточки стрелками ---------- */
+  const spotCache = {};   // номер карточки -> разметка, снятая с родного экрана
+  let spotN = 0;
+  const origSpot = () => document.querySelector('[data-testid="kiosk-spotlight"]');
+  const counterOf = (el) => {
+    const m = el && el.querySelector('.font-mono') && el.querySelector('.font-mono').textContent.match(/(\d+)\s*\/\s*(\d+)/);
+    return m ? [+m[1], +m[2]] : null;
+  };
+  const spotIndexOnScreen = () => { const c = counterOf(origSpot()); return c ? c[0] : null; };
+  const spotTotal = () => { const b = boardData(); return (b && b.insights && b.insights.length) || spotN; };
+
+  function cacheSpot() {
+    const el = origSpot();
+    const c = counterOf(el);
+    if (!c) return;
+    spotN = c[1];
+    const html = el.outerHTML;
+    if (spotCache[c[0]] !== html) spotCache[c[0]] = html;
+  }
+
+  const LABELS = { tasks: 'Больше всех задач', coder: 'Больше всех кода', early: 'Пришёл раньше всех', regular: 'Самый постоянный', peak: 'Пиковый час', reader: 'Больше всех читал' };
+  const UNITS = { tasks: 'задач', minutes: 'мин', days: 'дн.', time: '' };
+
+  function buildSpot(idx) {
+    const host = document.createElement('div');
+    const base = spotCache[idx] || Object.values(spotCache)[0];
+    if (!base) return null;
+    host.innerHTML = base;
+    const el = host.firstElementChild;
+    el.removeAttribute('data-testid');
+    el.removeAttribute('data-aqlx-hidden');
+    el.querySelectorAll('[data-testid]').forEach((x) => x.removeAttribute('data-testid'));
+    if (!spotCache[idx]) {
+      // Этой карточки ещё не было на экране — собираем из данных портала
+      const b = boardData();
+      const x = b && b.insights && b.insights[idx - 1];
+      if (x) {
+        const img = el.querySelector('div.grid img');
+        if (img && x.avatar) { img.src = x.avatar; img.style.display = ''; } else if (img) img.style.display = 'none';
+        const lab = el.querySelector('p.uppercase span.truncate');
+        if (lab) lab.textContent = LABELS[x.key] || x.key;
+        const val = el.querySelector('p.font-display.whitespace-nowrap');
+        if (val) val.textContent = `${x.value} ${UNITS[x.unit] || ''}`.trim();
+        const nm = el.querySelector('p.mt-6');
+        if (nm) nm.textContent = x.name || '';
+      }
+      const cnt = el.querySelector('.font-mono');
+      if (cnt) cnt.textContent = `${idx} / ${spotTotal()}`;
+      const bar = el.querySelector('.kiosk-spot-bar');
+      const track = el.querySelectorAll('ol > li > span:first-child')[idx - 1];
+      if (bar && track) { track.innerHTML = ''; track.appendChild(bar); }
+      el.querySelectorAll('ol > li > span:last-child').forEach((s, i) => {
+        s.classList.toggle('ring-4', i === idx - 1);
+        s.classList.toggle('ring-primary', i === idx - 1);
+        s.classList.toggle('opacity-45', i !== idx - 1);
+      });
+    }
+    el.dataset.aqlxSpot = String(idx);
+    return el;
+  }
+
+  function drawSpot() {
+    cacheSpot();
+    const orig = origSpot();
+    const clone = document.querySelector('[data-aqlx-spot]');
+    const want = currentView() === INSIGHTS && holding() ? state.spot : null;
+    if (!orig || !want) {
+      if (clone) clone.remove();
+      if (orig && orig.hasAttribute('data-aqlx-hidden')) orig.removeAttribute('data-aqlx-hidden');
+      return;
+    }
+    if (clone && clone.dataset.aqlxSpot === String(want) && clone.previousElementSibling === orig) return;
+    const el = buildSpot(want);
+    if (!el) return;
+    if (clone) clone.remove();
+    orig.after(el);
+    orig.setAttribute('data-aqlx-hidden', '');
+  }
 
   /* ---------- Стрелки в «Топ недели» ---------- */
   function boardData() {
@@ -244,7 +348,6 @@
       nameEl.classList.add('aqlx-name');
       if (arr.dataset.sig !== sig) {
         arr.dataset.sig = sig;
-        arr.dataset.t = m.t;
         arr.className = 'aqlx-arr ' + m.dir;
         arr.title = m.isNew ? 'новый в топе' : (m.dir === 'up' ? `поднялся на ${m.by}` : `опустился на ${m.by}`);
         arr.innerHTML = (m.dir === 'up' ? UP : DOWN) + (m.isNew ? 'new' : (m.by > 1 ? m.by : ''));
@@ -271,32 +374,27 @@
     ['FIFA', 'UFC'].forEach((n) => names.add(n));
     document.querySelectorAll('[data-testid="kiosk-ticker"] .kiosk-ticker-track > span').forEach((seg) => {
       const label = seg.querySelector('.font-display') || seg.querySelector('span');
-      const hide = !!label && names.has(label.textContent.trim().toUpperCase());
-      if (hide && !seg.hasAttribute('data-aqlx-hidden')) seg.setAttribute('data-aqlx-hidden', '');
+      if (label && names.has(label.textContent.trim().toUpperCase()) && !seg.hasAttribute('data-aqlx-hidden')) seg.setAttribute('data-aqlx-hidden', '');
     });
   }
 
   /* ---------- Цикл обновления ---------- */
   let pending = null;
   function update() {
-    pending = null;
+    if (pending) { clearTimeout(pending); pending = null; }
     enforce();
     trackRanks();
     drawArrows();
+    drawSpot();
     signature();
     ticker();
   }
   const schedule = () => { if (!pending) pending = setTimeout(update, 60); };
   new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed'] });
 
-  setInterval(() => {
-    pruneMoves();
-    trackRanks();
-    drawArrows();
-    if (state.mode === 'tours' && Date.now() - state.lastInput > IDLE_SECONDS * 1000) setMode('main');
-  }, 5000);
+  setInterval(() => { pruneMoves(); update(); }, 1000);
 
-  // Отладка: в консоли window.__aqlx.simulate() — показать стрелки на текущем топе
+  // Отладка: в консоли window.__aqlx.simulate() — показать пример стрелок на текущем топе
   window.__aqlx = {
     state,
     simulate() {
