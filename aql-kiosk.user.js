@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.2.0
+// @version      2.2.1
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -61,7 +61,9 @@
     [data-aqlx-hidden]{display:none!important}
     [data-aqlx-spot] .kiosk-spot-bar{animation:none!important;width:100%!important}
     html.aqlx-spot-on [data-testid="kiosk-spotlight"]{display:none!important}
-    [data-testid="kiosk-slides"] ol > li.kiosk-slide-row:nth-child(2) > span:first-child{color:#8b95a7!important}
+    [data-testid="kiosk-slides"] ol > li.kiosk-slide-row:nth-child(2) > span:first-child{color:#fff!important;
+      background:linear-gradient(180deg,#ffffff 0%,#dfe4ec 45%,#aeb7c6 100%);-webkit-background-clip:text;background-clip:text;
+      -webkit-text-fill-color:transparent;-webkit-text-stroke:1.5px #7c8698;filter:drop-shadow(0 1px 1px rgba(60,70,90,.25))}
     [data-testid="kiosk-slides"] ol > li.kiosk-slide-row:nth-child(3) > span:first-child{color:#b06f3c!important}
   `;
   document.head.appendChild(css);
