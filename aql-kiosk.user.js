@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.1.0
+// @version      2.2.0
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -60,6 +60,9 @@
     .aqlx-sig{font-size:11px;font-weight:600;letter-spacing:.08em;opacity:.08;margin-left:8px;user-select:none;vertical-align:middle}
     [data-aqlx-hidden]{display:none!important}
     [data-aqlx-spot] .kiosk-spot-bar{animation:none!important;width:100%!important}
+    html.aqlx-spot-on [data-testid="kiosk-spotlight"]{display:none!important}
+    [data-testid="kiosk-slides"] ol > li.kiosk-slide-row:nth-child(2) > span:first-child{color:#8b95a7!important}
+    [data-testid="kiosk-slides"] ol > li.kiosk-slide-row:nth-child(3) > span:first-child{color:#b06f3c!important}
   `;
   document.head.appendChild(css);
 
@@ -216,18 +219,23 @@
     return m ? [+m[1], +m[2]] : null;
   };
   const spotIndexOnScreen = () => { const c = counterOf(origSpot()); return c ? c[0] : null; };
-  const spotTotal = () => { const b = boardData(); return (b && b.insights && b.insights.length) || spotN; };
+  const spotTotal = () => { const b = liveBoard || boardData(); return (b && b.insights && b.insights.length) || spotN; };
+  const ANIM = /\bkiosk-(spot|slide)-(enter|leave)[\w-]*/g;
 
   function cacheSpot() {
     const el = origSpot();
     const c = counterOf(el);
     if (!c) return;
     spotN = c[1];
-    const html = el.outerHTML;
+    // Запоминаем карточку только когда анимация перелистывания закончилась,
+    // иначе под номером окажется старая, наполовину исчезнувшая карточка
+    if (el.querySelector('[class*="kiosk-spot-enter"],[class*="kiosk-spot-leave"]')) return;
+    if (el.querySelectorAll('div.grid').length !== 1) return;
+    const html = el.outerHTML.replace(ANIM, '');
     if (spotCache[c[0]] !== html) spotCache[c[0]] = html;
   }
 
-  const LABELS = { tasks: 'Больше всех задач', coder: 'Больше всех кода', early: 'Пришёл раньше всех', regular: 'Самый постоянный', peak: 'Пиковый час', reader: 'Больше всех читал' };
+  const LABELS = { tasks: 'Больше всех задач', coder: 'Больше всех кода', early: 'Пришёл раньше всех', regular: 'Чаще всех в академии', peak: 'Пиковый час', reader: 'Больше всех читал' };
   const UNITS = { tasks: 'задач', minutes: 'мин', days: 'дн.', time: '' };
 
   function buildSpot(idx) {
@@ -241,11 +249,19 @@
     el.querySelectorAll('[data-testid]').forEach((x) => x.removeAttribute('data-testid'));
     if (!spotCache[idx]) {
       // Этой карточки ещё не было на экране — собираем из данных портала
-      const b = boardData();
+      const b = liveBoard || boardData();
       const x = b && b.insights && b.insights[idx - 1];
       if (x) {
-        const img = el.querySelector('div.grid img');
-        if (img && x.avatar) { img.src = x.avatar; img.style.display = ''; } else if (img) img.style.display = 'none';
+        const box = el.querySelector('div.grid > div');
+        if (box && x.avatar) {
+          box.innerHTML = `<img src="${x.avatar.replace(/"/g, '&quot;')}" alt="" class="size-full object-cover">`;
+        } else if (box) {
+          // Карточка без фото (например, «Пиковый час») — синий блок со временем, как на миниатюре
+          box.classList.remove('bg-tint');
+          box.classList.add('bg-primary');
+          box.innerHTML = '<span class="flex size-full items-center justify-center font-display font-black text-white" style="font-size:120px"></span>';
+          box.firstChild.textContent = x.value;
+        }
         const lab = el.querySelector('p.uppercase span.truncate');
         if (lab) lab.textContent = LABELS[x.key] || x.key;
         const val = el.querySelector('p.font-display.whitespace-nowrap');
@@ -273,9 +289,10 @@
     const orig = origSpot();
     const clone = document.querySelector('[data-aqlx-spot]');
     const want = currentView() === INSIGHTS && holding() ? state.spot : null;
+    const root = document.documentElement;
     if (!orig || !want) {
       if (clone) clone.remove();
-      if (orig && orig.hasAttribute('data-aqlx-hidden')) orig.removeAttribute('data-aqlx-hidden');
+      root.classList.remove('aqlx-spot-on');
       return;
     }
     if (clone && clone.dataset.aqlxSpot === String(want) && clone.previousElementSibling === orig) return;
@@ -283,7 +300,7 @@
     if (!el) return;
     if (clone) clone.remove();
     orig.after(el);
-    orig.setAttribute('data-aqlx-hidden', '');
+    root.classList.add('aqlx-spot-on');
   }
 
   /* ---------- Стрелки в «Топ недели» ---------- */
@@ -301,8 +318,19 @@
     return d.toISOString().slice(0, 10);
   };
 
+  // Сайт обновляет таблицу запросом /board — берём свежие данные оттуда же
+  let liveBoard = null;
+  async function fetchBoard() {
+    try {
+      const r = await fetch(location.pathname.replace(/\/+$/, '') + '/board', { headers: { Accept: 'application/json' }, credentials: 'same-origin', cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j && j.top) { liveBoard = j; trackRanks(); drawArrows(); }
+    } catch (e) { /* нет связи — попробуем в следующий раз */ }
+  }
+
   function trackRanks() {
-    const b = boardData();
+    const b = liveBoard || boardData();
     if (!b || !b.top || !Array.isArray(b.top.rows)) return;
     const order = b.top.rows.map((r) => r.name);
     const wk = weekKey(b.now);
@@ -393,6 +421,8 @@
   new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed'] });
 
   setInterval(() => { pruneMoves(); update(); }, 1000);
+  setInterval(fetchBoard, 30000);
+  fetchBoard();
 
   // Отладка: в консоли window.__aqlx.simulate() — показать пример стрелок на текущем топе
   window.__aqlx = {
