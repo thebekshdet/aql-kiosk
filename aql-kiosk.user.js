@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.3.1
+// @version      2.3.2
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -25,7 +25,7 @@
   const VOICE_ONLY_FIRST = true;   // говорить только при первой отметке за день, не при повторной
   const VOICE_DELAY_MS = 700;      // пауза после родного звукового сигнала сайта
   const VOICE_MODEL = 's1';        // модель Fish Audio
-  const VOICE_ID = '79d0bd3e4e5444b18f7b6d89b5927bf1';             // id голоса с fish.audio (пусто — голос по умолчанию)
+  const VOICE_ID = '7312c38557eb4fb384e3874e8e9cea67';             // id голоса с fish.audio (пусто — голос по умолчанию)
   // Кого называть «мистер»: имя и, если нужно, первая буква фамилии
   const MISTERS = [['Бекасыл', 'К'], ['Курман', 'Т'], ['Бексултан', 'Б'], ['Ырысжан'], ['Даулет']];
 
