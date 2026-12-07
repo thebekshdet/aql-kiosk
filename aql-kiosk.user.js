@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.4.0
+// @version      2.5.0
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -236,7 +236,8 @@
     else if (k === 'ArrowUp') stepVertical(-1);
     else if (k === 'Escape') { state.holdUntil = 0; state.spot = null; update(); }
     else if (k === 't' || k === 'T' || k === 'е' || k === 'Е') go(currentView() === TOURS ? firstMain() : TOURS);
-    else if ((k === 'k' || k === 'K' || k === 'л' || k === 'Л') && e.ctrlKey && e.altKey) askVoiceKey();
+    else if (e.code === 'KeyK' && e.ctrlKey && e.altKey) askVoiceKey();
+    else if (e.code === 'KeyV' && e.ctrlKey && e.altKey) testVoice();
     else if (k === 'f' || k === 'F' || k === 'а' || k === 'А') {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else document.documentElement.requestFullscreen().catch(() => {});
@@ -458,7 +459,50 @@
     const v = window.prompt('Ключ Fish Audio для голосового приветствия (пусто — выключить голос):', cur ? '•••••• (уже сохранён)' : '');
     if (v === null || v.startsWith('••')) return;
     store.set('fishKey', v.trim());
+    voiceErr = '';
     hint(v.trim() ? 'Голос включён' : 'Голос выключен');
+    if (v.trim()) testVoice();
+    voiceStatus();
+  }
+
+  function testVoice() {
+    if (!voiceKey()) return askVoiceKey();
+    say('Голос работает! | Хорошего учебного дня!');
+  }
+
+  // Звук в браузере разрешён только после первого нажатия/клика на странице.
+  // Ловим любое касание и сразу «разблокируем» звук тихим звуком.
+  let audioOk = !!(navigator.userActivation && navigator.userActivation.hasBeenActive);
+  let voiceErr = '';
+  function unlockAudio(e) {
+    if (audioOk || (e && !e.isTrusted)) return;
+    audioOk = true; // после настоящего нажатия Chrome разрешает звук до перезагрузки страницы
+    voiceStatus();
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach((t) => window.addEventListener(t, unlockAudio, true));
+
+  // Постоянная плашка, пока голос не готов: нет ключа / нужен клик / ошибка Fish Audio
+  let badgeEl = null;
+  function voiceStatus() {
+    let text = '';
+    if (!VOICE_ON) text = '';
+    else if (!voiceKey()) text = '🔇 Голос: нажмите сюда и вставьте ключ Fish Audio';
+    else if (voiceErr) text = voiceErr;
+    else if (!audioOk) text = '🔈 Нажмите сюда (или любую клавишу), чтобы включить звук';
+    if (!badgeEl) {
+      badgeEl = document.createElement('div');
+      badgeEl.style.cssText = 'position:fixed;left:16px;bottom:16px;z-index:2147483000;background:rgba(20,20,20,.8);color:#fff;font:600 14px/1.3 system-ui,sans-serif;padding:8px 12px;border-radius:10px;cursor:pointer;display:none';
+      badgeEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        unlockAudio();
+        if (!voiceKey() || voiceErr.includes('ключ')) askVoiceKey();
+        else { voiceErr = ''; testVoice(); }
+        voiceStatus();
+      }, true);
+      document.body.appendChild(badgeEl);
+    }
+    badgeEl.textContent = text;
+    badgeEl.style.display = text ? 'block' : 'none';
   }
 
   const KZ = { 'Қ': 'К', 'қ': 'к', 'Ұ': 'У', 'ұ': 'у', 'Ү': 'У', 'ү': 'у', 'Ө': 'О', 'ө': 'о', 'Ә': 'А', 'ә': 'а', 'Ғ': 'Г', 'ғ': 'г', 'Ң': 'Н', 'ң': 'н', 'І': 'И', 'і': 'и', 'Һ': 'Х', 'һ': 'х' };
@@ -502,7 +546,14 @@
       headers: { Authorization: 'Bearer ' + voiceKey(), 'Content-Type': 'application/json', model: VOICE_MODEL },
       body: JSON.stringify(body),
     });
-    if (!r.ok) throw new Error('Fish Audio ' + r.status);
+    if (!r.ok) {
+      voiceErr = r.status === 401 || r.status === 403 ? '⚠️ Голос: Fish Audio не принял ключ — нажмите, чтобы вставить заново'
+        : r.status === 402 ? '⚠️ Голос: на Fish Audio закончился баланс'
+        : '⚠️ Голос: ошибка Fish Audio ' + r.status + ' — нажмите, чтобы повторить';
+      voiceStatus();
+      throw new Error('Fish Audio ' + r.status);
+    }
+    if (voiceErr) { voiceErr = ''; voiceStatus(); }
     const url = URL.createObjectURL(await r.blob());
     ttsCache.set(text, url);
     if (ttsCache.size > 40) { const [k, u] = ttsCache.entries().next().value; URL.revokeObjectURL(u); ttsCache.delete(k); }
@@ -524,7 +575,7 @@
         await new Promise((res) => { a.onended = res; a.onerror = res; setTimeout(res, 15000); });
       }
     } catch (e) {
-      if (e && e.name === 'NotAllowedError') hint('🔈 Нажмите любую клавишу на экране, чтобы включить голос');
+      if (e && e.name === 'NotAllowedError') { audioOk = false; voiceStatus(); }
       else console.warn('[aqlx] голос:', e);
     } finally {
       saying = false;
@@ -598,6 +649,7 @@
   fetchBoard();
   setInterval(checkPulse, 5000); // запасная проверка, если экран приветствия пропущен
   checkPulse();
+  voiceStatus();
 
   // Отладка: в консоли window.__aqlx.simulate() — показать пример стрелок на текущем топе
   window.__aqlx = {
