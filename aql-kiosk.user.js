@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.3.3
+// @version      2.4.0
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -30,9 +30,25 @@
   const MISTERS = [['Бекасыл', 'К'], ['Курман', 'Т'], ['Бексултан', 'Б'], ['Ырысжан'], ['Даулет']];
   // Как голосу произносить имена. Ударение — знак ́ после ударной гласной (Бекасы́л).
   // Ключ — имя маленькими русскими буквами (қ→к, ұ→у, ө→о и т. д.)
+  // Имён нет в словаре? Казахским мужским именам ударение ставится на последний слог автоматически.
   const PRONOUNCE = {
     'бекасыл': 'Бекасы́л',
+    'курман': 'Курма́н',
+    'бексултан': 'Бексулта́н',
+    'ырысжан': 'Ырысжа́н',
+    'даулет': 'Дауле́т',
+    'бекжан': 'Бекжа́н',
+    'нурлыбек': 'Нурлыбе́к',
+    'ардак': 'Арда́к',
+    'дастан': 'Даста́н',
+    'асыланбек': 'Асыланбе́к',
+    'отесин': 'Отеси́н',
+    'нурмухаммед': 'Нурмухамме́д',
+    'абылай': 'Абыла́й',
+    'аян': 'Ая́н',
+    'бекзат': 'Бекза́т',
   };
+  const VOICE_GAP_MS = 450; // пауза между «Здравствуйте, …!» и пожеланием
 
   if (window.__aqlx) return;
   if (!document.querySelector('[data-page]')) return;
@@ -459,13 +475,22 @@
     // Казахские буквы заменяем на русские, чтобы голос читал имя правильно (Құрман → Курман)
     const raw = String(g.name || '').trim().split(/\s+/)[0].replace(/[ҚқҰұҮүӨөӘәҒғҢңІіҺһ]/g, (c) => KZ[c]);
     if (!raw) return '';
-    const first = PRONOUNCE[norm(raw)] || raw; // как произносить (ударение)
+    const first = PRONOUNCE[norm(raw)] || autoStress(raw); // как произносить (ударение)
     const who = (isMister(g.name) ? 'мистер ' : '') + first;
     const h = new Date().getHours();
     const hello = pick(['Здравствуйте', h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер']);
     const wish = g.birthday ? 'С днём рождения! И хорошего учебного дня!'
       : pick(['Хорошего учебного дня!', 'Желаю хорошего учебного дня!', 'Продуктивного учебного дня!', 'Удачной учёбы сегодня!']);
-    return `${hello}, ${who}! ${wish}`;
+    return `${hello}, ${who}! | ${wish}`; // «|» — место паузы: две фразы озвучиваются отдельно
+  }
+
+  // Казахские имена обычно с ударением на последний слог. Имена на -а/-я (часто женские) не трогаем.
+  function autoStress(name) {
+    if (/[аяё́]$/i.test(name) || name.includes('́')) return name;
+    const vowels = [...name.matchAll(/[аеёиоуыэюя]/gi)];
+    if (vowels.length < 2) return name;
+    const i = vowels[vowels.length - 1].index + 1;
+    return name.slice(0, i) + '́' + name.slice(i);
   }
 
   async function tts(text) {
@@ -489,11 +514,15 @@
     saying = true;
     const text = sayQueue.shift();
     try {
-      const url = await tts(text);
+      const parts = text.split('|').map((s) => s.trim()).filter(Boolean);
+      const urls = await Promise.all(parts.map(tts));
       await new Promise((res) => setTimeout(res, VOICE_DELAY_MS));
-      const a = new Audio(url);
-      await a.play();
-      await new Promise((res) => { a.onended = res; a.onerror = res; setTimeout(res, 15000); });
+      for (let i = 0; i < urls.length; i++) {
+        if (i) await new Promise((res) => setTimeout(res, VOICE_GAP_MS));
+        const a = new Audio(urls[i]);
+        await a.play();
+        await new Promise((res) => { a.onended = res; a.onerror = res; setTimeout(res, 15000); });
+      }
     } catch (e) {
       if (e && e.name === 'NotAllowedError') hint('🔈 Нажмите любую клавишу на экране, чтобы включить голос');
       else console.warn('[aqlx] голос:', e);
