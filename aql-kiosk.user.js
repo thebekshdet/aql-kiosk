@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.2.1
+// @version      2.3.0
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -18,6 +18,16 @@
   const ARROW_OPACITY = 0.55;        // начальная прозрачность стрелки
   const HOLD_SECONDS = 20;           // сколько секунд держать выбранное с клавиатуры, потом экран снова листается сам
   const HIDE_TOURS_IN_TICKER = true; // убрать строки FIFA/UFC из бегущей строки внизу
+
+  /* ---------- Голосовое приветствие при отметке по QR ---------- */
+  // Ключ Fish Audio здесь НЕ хранится: на компьютере киоска нажмите Ctrl+Alt+K и вставьте его.
+  const VOICE_ON = true;
+  const VOICE_ONLY_FIRST = true;   // говорить только при первой отметке за день, не при повторной
+  const VOICE_DELAY_MS = 700;      // пауза после родного звукового сигнала сайта
+  const VOICE_MODEL = 's1';        // модель Fish Audio
+  const VOICE_ID = '';             // id голоса с fish.audio (пусто — голос по умолчанию)
+  // Кого называть «мистер»: имя и, если нужно, первая буква фамилии
+  const MISTERS = [['Бекасыл', 'К'], ['Курман', 'Т'], ['Бексултан', 'Б'], ['Ырысжан'], ['Даулет']];
 
   if (window.__aqlx) return;
   if (!document.querySelector('[data-page]')) return;
@@ -205,6 +215,7 @@
     else if (k === 'ArrowUp') stepVertical(-1);
     else if (k === 'Escape') { state.holdUntil = 0; state.spot = null; update(); }
     else if (k === 't' || k === 'T' || k === 'е' || k === 'Е') go(currentView() === TOURS ? firstMain() : TOURS);
+    else if ((k === 'k' || k === 'K' || k === 'л' || k === 'Л') && e.ctrlKey && e.altKey) askVoiceKey();
     else if (k === 'f' || k === 'F' || k === 'а' || k === 'А') {
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       else document.documentElement.requestFullscreen().catch(() => {});
@@ -408,6 +419,130 @@
     });
   }
 
+  /* ---------- Голос: приветствие при отметке ---------- */
+  // Сайт сам узнаёт об отметке через /pulse и показывает экран «kiosk-greeting».
+  // Скрипт только читает те же события (свой курсор, ничего не меняет на сервере) и проговаривает имя.
+  const KIOSK = location.pathname.replace(/\/+$/, '');
+  const voiceKey = () => store.get('fishKey', '');
+  let pulseCursor = null;
+  let pulseBusy = false;
+  let lastGreetEl = null;
+  const spoken = new Set();
+  const ttsCache = new Map();
+  const sayQueue = [];
+  let saying = false;
+
+  function askVoiceKey() {
+    const cur = voiceKey();
+    const v = window.prompt('Ключ Fish Audio для голосового приветствия (пусто — выключить голос):', cur ? '•••••• (уже сохранён)' : '');
+    if (v === null || v.startsWith('••')) return;
+    store.set('fishKey', v.trim());
+    hint(v.trim() ? 'Голос включён' : 'Голос выключен');
+  }
+
+  const KZ = { 'Қ': 'К', 'қ': 'к', 'Ұ': 'У', 'ұ': 'у', 'Ү': 'У', 'ү': 'у', 'Ө': 'О', 'ө': 'о', 'Ә': 'А', 'ә': 'а', 'Ғ': 'Г', 'ғ': 'г', 'Ң': 'Н', 'ң': 'н', 'І': 'И', 'і': 'и', 'Һ': 'Х', 'һ': 'х' };
+  const norm = (s) => String(s || '').replace(/[ҚқҰұҮүӨөӘәҒғҢңІіҺһ]/g, (c) => KZ[c]).toLowerCase().replace(/[^a-zа-яё ]/g, ' ').trim();
+
+  function isMister(name) {
+    const parts = norm(name).split(/\s+/);
+    return MISTERS.some(([first, initial]) =>
+      parts[0] === norm(first) && (!initial || (parts[1] || '').startsWith(norm(initial))));
+  }
+
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+  function greetingText(g) {
+    // Казахские буквы заменяем на русские, чтобы голос читал имя правильно (Құрман → Курман)
+    const first = String(g.name || '').trim().split(/\s+/)[0].replace(/[ҚқҰұҮүӨөӘәҒғҢңІіҺһ]/g, (c) => KZ[c]);
+    if (!first) return '';
+    const who = (isMister(g.name) ? 'мистер ' : '') + first;
+    const h = new Date().getHours();
+    const hello = pick(['Здравствуйте', h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер']);
+    const wish = g.birthday ? 'С днём рождения! И хорошего учебного дня!'
+      : pick(['Хорошего учебного дня!', 'Желаю хорошего учебного дня!', 'Продуктивного учебного дня!', 'Удачной учёбы сегодня!']);
+    return `${hello}, ${who}! ${wish}`;
+  }
+
+  async function tts(text) {
+    if (ttsCache.has(text)) return ttsCache.get(text);
+    const body = { text, format: 'mp3' };
+    if (VOICE_ID) body.reference_id = VOICE_ID;
+    const r = await fetch('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + voiceKey(), 'Content-Type': 'application/json', model: VOICE_MODEL },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error('Fish Audio ' + r.status);
+    const url = URL.createObjectURL(await r.blob());
+    ttsCache.set(text, url);
+    if (ttsCache.size > 40) { const [k, u] = ttsCache.entries().next().value; URL.revokeObjectURL(u); ttsCache.delete(k); }
+    return url;
+  }
+
+  async function sayNext() {
+    if (saying || !sayQueue.length) return;
+    saying = true;
+    const text = sayQueue.shift();
+    try {
+      const url = await tts(text);
+      await new Promise((res) => setTimeout(res, VOICE_DELAY_MS));
+      const a = new Audio(url);
+      await a.play();
+      await new Promise((res) => { a.onended = res; a.onerror = res; setTimeout(res, 15000); });
+    } catch (e) {
+      if (e && e.name === 'NotAllowedError') hint('🔈 Нажмите любую клавишу на экране, чтобы включить голос');
+      else console.warn('[aqlx] голос:', e);
+    } finally {
+      saying = false;
+      sayNext();
+    }
+  }
+
+  function say(text) {
+    if (!VOICE_ON || !voiceKey() || !text) return;
+    sayQueue.push(text);
+    sayNext();
+  }
+
+  async function checkPulse() {
+    if (!VOICE_ON || !voiceKey() || pulseBusy) return;
+    pulseBusy = true;
+    try {
+      const first = pulseCursor === null;
+      const r = await fetch(KIOSK + '/pulse' + (first ? '' : '?after=' + pulseCursor), { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (first) { pulseCursor = j.last_id || 0; return; } // старые отметки не озвучиваем
+      for (const g of j.greetings || []) {
+        pulseCursor = Math.max(pulseCursor, g.id || pulseCursor);
+        const id = g.uuid || g.id;
+        if (spoken.has(id)) continue;
+        spoken.add(id);
+        if (VOICE_ONLY_FIRST && g.created === false) continue;
+        say(greetingText(g));
+      }
+    } catch (e) { /* нет связи — следующая проверка */ } finally { pulseBusy = false; }
+  }
+
+  // Как только сайт показал экран приветствия — сразу проверяем, кто отметился
+  function watchGreeting() {
+    const el = document.querySelector('[data-testid="kiosk-greeting"]');
+    if (el && el !== lastGreetEl) checkPulse();
+    lastGreetEl = el;
+  }
+
+  let hintEl = null;
+  function hint(text) {
+    if (!hintEl) {
+      hintEl = document.createElement('div');
+      hintEl.style.cssText = 'position:fixed;right:16px;bottom:64px;z-index:2147483000;background:rgba(20,20,20,.75);color:#fff;font:600 14px/1.3 system-ui,sans-serif;padding:8px 12px;border-radius:10px;pointer-events:none;transition:opacity .5s';
+      document.body.appendChild(hintEl);
+    }
+    hintEl.textContent = text;
+    hintEl.style.opacity = '1';
+    clearTimeout(hint.t);
+    hint.t = setTimeout(() => { hintEl.style.opacity = '0'; }, 6000);
+  }
+
   /* ---------- Цикл обновления ---------- */
   let pending = null;
   function update() {
@@ -418,6 +553,7 @@
     drawSpot();
     signature();
     ticker();
+    watchGreeting();
   }
   const schedule = () => { if (!pending) pending = setTimeout(update, 60); };
   new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-pressed'] });
@@ -425,6 +561,8 @@
   setInterval(() => { pruneMoves(); update(); }, 1000);
   setInterval(fetchBoard, 30000);
   fetchBoard();
+  setInterval(checkPulse, 5000); // запасная проверка, если экран приветствия пропущен
+  checkPulse();
 
   // Отладка: в консоли window.__aqlx.simulate() — показать пример стрелок на текущем топе
   window.__aqlx = {
@@ -440,6 +578,9 @@
       return 'ok';
     },
     resetArrows() { moves = {}; store.set('moves', moves); drawArrows(); },
+    // Проверка голоса: window.__aqlx.greet('Бекасыл Қ.') — скажет приветствие без настоящей отметки
+    greet(name, birthday) { const t = greetingText({ name, birthday }); say(t); return t; },
+    text: (name) => greetingText({ name }),
   };
 
   update();
