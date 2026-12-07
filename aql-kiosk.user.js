@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AQL Kiosk — правки
 // @namespace    lunnary
-// @version      2.3.2
+// @version      2.3.3
 // @description  Небольшие правки поверх родного лобби-экрана aql: стрелки перемещений в «Топ недели», FIFA и UFC спрятаны в кнопку «Турниры», управление стрелками клавиатуры (вкладки и карточки «Инсайтов»).
 // @match        https://portal.aqlacademy.kz/kiosk/*
 // @run-at       document-idle
@@ -28,6 +28,11 @@
   const VOICE_ID = '7312c38557eb4fb384e3874e8e9cea67';             // id голоса с fish.audio (пусто — голос по умолчанию)
   // Кого называть «мистер»: имя и, если нужно, первая буква фамилии
   const MISTERS = [['Бекасыл', 'К'], ['Курман', 'Т'], ['Бексултан', 'Б'], ['Ырысжан'], ['Даулет']];
+  // Как голосу произносить имена. Ударение — знак ́ после ударной гласной (Бекасы́л).
+  // Ключ — имя маленькими русскими буквами (қ→к, ұ→у, ө→о и т. д.)
+  const PRONOUNCE = {
+    'бекасыл': 'Бекасы́л',
+  };
 
   if (window.__aqlx) return;
   if (!document.querySelector('[data-page]')) return;
@@ -452,8 +457,9 @@
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
   function greetingText(g) {
     // Казахские буквы заменяем на русские, чтобы голос читал имя правильно (Құрман → Курман)
-    const first = String(g.name || '').trim().split(/\s+/)[0].replace(/[ҚқҰұҮүӨөӘәҒғҢңІіҺһ]/g, (c) => KZ[c]);
-    if (!first) return '';
+    const raw = String(g.name || '').trim().split(/\s+/)[0].replace(/[ҚқҰұҮүӨөӘәҒғҢңІіҺһ]/g, (c) => KZ[c]);
+    if (!raw) return '';
+    const first = PRONOUNCE[norm(raw)] || raw; // как произносить (ударение)
     const who = (isMister(g.name) ? 'мистер ' : '') + first;
     const h = new Date().getHours();
     const hello = pick(['Здравствуйте', h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : 'Добрый вечер']);
